@@ -156,7 +156,9 @@ func initializePool() pgxpoolmock.PgxPool {
 	return conn
 }
 
-func (dao *DAO) InitializeTables(ctx context.Context) {
+// InitializeTables creates the search schema and grants read access to it.
+// Only the external reader grants return an error; everything else stays log-only.
+func (dao *DAO) InitializeTables(ctx context.Context) error {
 	if config.Cfg.DevelopmentMode {
 		klog.Warning("Dropping search schema for development only. We must not see this message in production.")
 		_, err := dao.pool.Exec(ctx, "DROP SCHEMA IF EXISTS search CASCADE")
@@ -212,26 +214,26 @@ func (dao *DAO) InitializeTables(ctx context.Context) {
 		"CREATE INDEX IF NOT EXISTS edges_cluster_idx ON search.edges USING btree (cluster)")
 	checkError(err, "Error creating index on search.edges key cluster.")
 
-	// Grant read access to the reader configured for external PostgreSQL.
+	// Grant read access to the configured external reader.
+	// The writer must own the search schema and its tables.
 	if reader := config.Cfg.ExternalDBReaderUser; reader != "" {
 		// The role name comes from a customer-provided Secret and cannot be a bind parameter,
 		// so quote it as an identifier rather than interpolating it raw.
 		role := pgx.Identifier{reader}.Sanitize()
 
-		_, err = dao.pool.Exec(ctx, "GRANT USAGE ON SCHEMA search TO "+role)
-		checkError(err, "Error granting usage on schema search to the external reader role.")
+		for _, stmt := range []string{
+			"GRANT USAGE ON SCHEMA search TO " + role,
+			"GRANT SELECT ON search.resources TO " + role,
+			"GRANT SELECT ON search.edges TO " + role,
+			"ALTER DEFAULT PRIVILEGES IN SCHEMA search GRANT SELECT ON TABLES TO " + role,
+		} {
+			if _, err := dao.pool.Exec(ctx, stmt); err != nil {
+				return fmt.Errorf("unable to grant read access on the search schema to the external reader role %q: %w",
+					reader, err)
+			}
+		}
 
-		_, err = dao.pool.Exec(ctx, "GRANT SELECT ON search.resources TO "+role)
-		checkError(err, "Error granting select on search.resources to the external reader role.")
-
-		_, err = dao.pool.Exec(ctx, "GRANT SELECT ON search.edges TO "+role)
-		checkError(err, "Error granting select on search.edges to the external reader role.")
-
-		_, err = dao.pool.Exec(ctx,
-			"ALTER DEFAULT PRIVILEGES IN SCHEMA search GRANT SELECT ON TABLES TO "+role)
-		checkError(err, "Error granting default select on search tables to the external reader role.")
-
-		return
+		return nil
 	}
 
 	//GRANT USAGE ON SCHEMA search TO search_api_ro, search_mcp_ro;
@@ -251,6 +253,8 @@ func (dao *DAO) InitializeTables(ctx context.Context) {
 	_, err = dao.pool.Exec(ctx,
 		"ALTER DEFAULT PRIVILEGES IN SCHEMA search GRANT SELECT ON TABLES TO search_api_ro, search_mcp_ro")
 	checkError(err, "Error granting select on tables to search_api_ro, search_mcp_ro.")
+
+	return nil
 }
 
 func checkError(err error, logMessage string) {
