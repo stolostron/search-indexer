@@ -15,15 +15,18 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// Multi-statement SQL fixture with a dollar-quoted PL/pgSQL body.
-const testInitScript = `CREATE SCHEMA IF NOT EXISTS search;
-DO $$
+// Multi-statement SQL fixture with a dollar-quoted function and a trigger.
+const testInitScript = `CREATE OR REPLACE FUNCTION search.touch_resource() RETURNS trigger AS $$
 BEGIN
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'search_reader_ro') THEN
-        CREATE ROLE search_reader_ro NOLOGIN;
-    END IF;
-END
-$$;
+    NEW.data = jsonb_set(NEW.data, '{_updatedAt}', to_jsonb(now()));
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS resources_touch_trigger ON search.resources;
+CREATE TRIGGER resources_touch_trigger
+    BEFORE INSERT OR UPDATE ON search.resources
+    FOR EACH ROW EXECUTE FUNCTION search.touch_resource();
 `
 
 func writeInitScript(t *testing.T, contents string) {
@@ -75,12 +78,14 @@ func Test_RunPostgresInitScript_absentFileIsSkipped(t *testing.T) {
 	assert.NoError(t, dao.RunPostgresInitScript(context.Background()))
 }
 
-func Test_RunPostgresInitScript_emptyFileIsSkipped(t *testing.T) {
+func Test_RunPostgresInitScript_emptyFileIsAnError(t *testing.T) {
 	writeInitScript(t, "\n\t \n")
 
 	dao, _ := buildMockDAO(t)
 
-	assert.NoError(t, dao.RunPostgresInitScript(context.Background()))
+	err := dao.RunPostgresInitScript(context.Background())
+
+	assert.ErrorContains(t, err, "is empty")
 }
 
 func Test_RunPostgresInitScript_appliesScriptInOneTransaction(t *testing.T) {
@@ -105,7 +110,7 @@ func Test_RunPostgresInitScript_appliesScriptInOneTransaction(t *testing.T) {
 func Test_RunPostgresInitScript_sqlErrorRollsBackAndSurfaces(t *testing.T) {
 	writeInitScript(t, testInitScript)
 
-	sqlErr := errors.New(`ERROR: role "search_reader_ro" already exists (SQLSTATE 42710)`)
+	sqlErr := errors.New(`ERROR: permission denied for schema search (SQLSTATE 42501)`)
 
 	dao, mockPool := buildMockDAO(t)
 	mockConn := newMockTx(t)

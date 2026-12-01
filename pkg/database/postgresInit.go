@@ -39,8 +39,7 @@ func (dao *DAO) RunPostgresInitScript(ctx context.Context) error {
 		return fmt.Errorf("unable to read PostgreSQL init script %s: %w", postgresInitScriptPath, err)
 	}
 	if strings.TrimSpace(string(script)) == "" {
-		klog.Warningf("PostgreSQL init script %s is empty. Skipping.", postgresInitScriptPath)
-		return nil
+		return fmt.Errorf("PostgreSQL init script %s is empty", postgresInitScriptPath)
 	}
 
 	klog.Infof("Applying PostgreSQL init script %s", postgresInitScriptPath)
