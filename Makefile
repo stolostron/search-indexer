@@ -26,7 +26,7 @@ run: ## Run the service locally.
 .PHONY: lint
 lint: ## Run lint and gosec tool.
 	GOPATH=$(go env GOPATH)
-	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b "${GOPATH}/bin" v2.9.0
+	curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b "${GOPATH}/bin" v2.15.0
 	CGO_ENABLED=1 GOGC=25 golangci-lint run --timeout=3m
 	go mod tidy
 	gosec ./...
@@ -81,4 +81,3 @@ ifeq (,$(shell which locust))
 	@echo Install locust to continue. For more info visit: https://docs.locust.io/en/stable/installation.html
 	exit 1
 endif
-
