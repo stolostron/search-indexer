@@ -5,12 +5,15 @@ package database
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/driftprogramming/pgxpoolmock"
 	"github.com/golang/mock/gomock"
 	"github.com/jackc/pgconn"
 	"github.com/jackc/pgconn/stmtcache"
 	"github.com/pashagolub/pgxmock"
+	"github.com/stolostron/search-indexer/pkg/config"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -37,9 +40,9 @@ func (f *fakeStmtCache) Mode() int { return stmtcache.ModePrepare }
 
 func Test_shouldUseUnnamedPrepare(t *testing.T) {
 	tests := []struct {
-		name  string
-		sql   string
-		want  bool
+		name string
+		sql  string
+		want bool
 	}{
 		{
 			name: "resource delete with in list",
@@ -136,9 +139,73 @@ func Test_initializeTables(t *testing.T) {
 	mockPool.EXPECT().Exec(gomock.Any(), gomock.Eq("GRANT SELECT ON search.edges TO search_api_ro, search_mcp_ro")).Return(nil, nil)
 	mockPool.EXPECT().Exec(gomock.Any(), gomock.Eq("ALTER DEFAULT PRIVILEGES IN SCHEMA search GRANT SELECT ON TABLES TO search_api_ro, search_mcp_ro")).Return(nil, nil)
 
-	// Execute function test.
-	dao.InitializeTables(context.Background())
+	// Failures on the built-in roles stay log-only, so this must not return an error.
+	assert.NoError(t, dao.InitializeTables(context.Background()))
 
+}
+
+// notAGrantStatement matches the schema, table and index SQL that Test_initializeTables
+// already covers, so that any GRANT a test did not explicitly expect is reported by
+// gomock as an unexpected call.
+type notAGrantStatement struct{}
+
+func (notAGrantStatement) Matches(x interface{}) bool {
+	sql, ok := x.(string)
+	return ok && !strings.HasPrefix(sql, "GRANT ") && !strings.HasPrefix(sql, "ALTER DEFAULT PRIVILEGES")
+}
+
+func (notAGrantStatement) String() string { return "a non-GRANT statement" }
+
+// buildStrictMockDAO is buildMockDAO without its premature ctrl.Finish(), which marks the
+// controller finished before any expectation is set and so suppresses "missing call"
+// reporting. These tests need expected-but-never-made calls to fail.
+func buildStrictMockDAO(t *testing.T) (DAO, *pgxpoolmock.MockPgxPool) {
+	t.Helper()
+	mockPool := pgxpoolmock.NewMockPgxPool(gomock.NewController(t))
+	return NewDAO(mockPool), mockPool
+}
+
+// Verify that external grants quote the configured reader role and skip built-in grants.
+func Test_initializeTables_externalReaderRole(t *testing.T) {
+	original := config.Cfg.ExternalDBReaderUser
+	config.Cfg.ExternalDBReaderUser = `search-reader"; DROP SCHEMA search CASCADE --`
+	defer func() { config.Cfg.ExternalDBReaderUser = original }()
+
+	// pgx.Identifier escapes the embedded quote and wraps the whole name, so the injected
+	// statement stays inside the identifier instead of terminating it.
+	quoted := `"search-reader""; DROP SCHEMA search CASCADE --"`
+
+	dao, mockPool := buildStrictMockDAO(t)
+	mockPool.EXPECT().Exec(gomock.Any(), gomock.Eq("GRANT USAGE ON SCHEMA search TO "+quoted)).Return(nil, nil)
+	mockPool.EXPECT().Exec(gomock.Any(), gomock.Eq("GRANT SELECT ON search.resources TO "+quoted)).Return(nil, nil)
+	mockPool.EXPECT().Exec(gomock.Any(), gomock.Eq("GRANT SELECT ON search.edges TO "+quoted)).Return(nil, nil)
+	mockPool.EXPECT().Exec(gomock.Any(),
+		gomock.Eq("ALTER DEFAULT PRIVILEGES IN SCHEMA search GRANT SELECT ON TABLES TO "+quoted),
+	).Return(nil, nil)
+	mockPool.EXPECT().Exec(gomock.Any(), notAGrantStatement{}).Return(nil, nil).AnyTimes()
+
+	assert.NoError(t, dao.InitializeTables(context.Background()))
+}
+
+// A failing external GRANT must stop initialization and surface, rather than only be logged.
+func Test_initializeTables_externalReaderGrantErrorSurfaces(t *testing.T) {
+	original := config.Cfg.ExternalDBReaderUser
+	config.Cfg.ExternalDBReaderUser = "search_reader_ro"
+	defer func() { config.Cfg.ExternalDBReaderUser = original }()
+
+	grantErr := errors.New(`ERROR: role "search_reader_ro" does not exist (SQLSTATE 42704)`)
+
+	dao, mockPool := buildStrictMockDAO(t)
+	// Only the first GRANT is expected, so continuing past the failure fails the test.
+	mockPool.EXPECT().
+		Exec(gomock.Any(), gomock.Eq(`GRANT USAGE ON SCHEMA search TO "search_reader_ro"`)).
+		Return(nil, grantErr)
+	mockPool.EXPECT().Exec(gomock.Any(), notAGrantStatement{}).Return(nil, nil).AnyTimes()
+
+	err := dao.InitializeTables(context.Background())
+
+	assert.ErrorIs(t, err, grantErr)
+	assert.ErrorContains(t, err, "search_reader_ro")
 }
 
 func Test_checkErrorAndRollback(t *testing.T) {
