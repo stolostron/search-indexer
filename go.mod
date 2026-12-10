@@ -14,7 +14,7 @@ require (
 	github.com/pashagolub/pgxmock v1.8.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	github.com/stolostron/cluster-lifecycle-api v0.0.0-20261016140402-a0759edd9e0d
+	github.com/stolostron/cluster-lifecycle-api v0.0.0-20261130214457-be86a8b21705
 	github.com/stretchr/testify v1.12.1
 	k8s.io/apimachinery v0.37.3
 	k8s.io/client-go v0.37.3
