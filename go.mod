@@ -14,7 +14,7 @@ require (
 	github.com/pashagolub/pgxmock v1.8.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	github.com/stolostron/cluster-lifecycle-api v0.0.0-20261016140402-a0759edd9e0d
+	github.com/stolostron/cluster-lifecycle-api v0.0.0-20261130214457-be86a8b21705
 	github.com/stolostron/search-v2-operator v0.0.0-20261208202801-87270cee7f8f
 	github.com/stretchr/testify v1.12.1
 	k8s.io/apimachinery v0.37.3
@@ -63,8 +63,8 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
