@@ -40,7 +40,9 @@ func main() {
 
 	// Initialize the database
 	dao := database.NewDAO(nil)
-	dao.InitializeTables(ctx)
+	if err := dao.InitializeTables(ctx); err != nil {
+		klog.Fatal(err)
+	}
 
 	// Start cluster sync.
 	go clustersync.ElectLeaderAndStart(ctx)
