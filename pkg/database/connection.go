@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v4"
 	pgxpool "github.com/jackc/pgx/v4/pgxpool"
 	"github.com/stolostron/search-indexer/pkg/config"
+	"github.com/stolostron/search-v2-operator/controllers/postgres"
 	"k8s.io/klog/v2"
 )
 
@@ -156,6 +157,8 @@ func initializePool() pgxpoolmock.PgxPool {
 	return conn
 }
 
+// InitializeTables initializes the Search database using shared SQL
+// definitions from search-v2-operator and grants read access.
 func (dao *DAO) InitializeTables(ctx context.Context) {
 	if config.Cfg.DevelopmentMode {
 		klog.Warning("Dropping search schema for development only. We must not see this message in production.")
@@ -163,54 +166,13 @@ func (dao *DAO) InitializeTables(ctx context.Context) {
 		checkError(err, "Error dropping schema search.")
 	}
 
-	_, err := dao.pool.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS search")
-	checkError(err, "Error creating schema.")
-	_, err = dao.pool.Exec(ctx,
-		"CREATE TABLE IF NOT EXISTS search.resources (uid TEXT PRIMARY KEY, cluster TEXT, data JSONB)")
-	checkError(err, "Error creating table search.resources.")
-	_, err = dao.pool.Exec(ctx,
-		"CREATE TABLE IF NOT EXISTS search.edges (sourceId TEXT, sourceKind TEXT,destId TEXT,destKind TEXT,edgeType TEXT,cluster TEXT, PRIMARY KEY(sourceId, destId, edgeType))")
-	checkError(err, "Error creating table search.edges.")
+	// Execute the entire SQL script using pgx's simple query protocol.
+	_, err := dao.pool.Exec(ctx, postgres.SchemaSQL)
+	checkError(err, "Error creating the Search schema, tables and indexes.")
 
-	// Jsonb indexing data keys:
-	_, err = dao.pool.Exec(ctx,
-		"CREATE INDEX IF NOT EXISTS data_kind_idx ON search.resources USING GIN ((data -> 'kind'))")
-	checkError(err, "Error creating index on search.resources data key kind.")
-
-	_, err = dao.pool.Exec(ctx,
-		"CREATE INDEX IF NOT EXISTS data_namespace_idx ON search.resources USING GIN ((data -> 'namespace'))")
-	checkError(err, "Error creating index on search.resources data key namespace.")
-
-	_, err = dao.pool.Exec(ctx,
-		"CREATE INDEX IF NOT EXISTS data_name_idx ON search.resources USING GIN ((data ->  'name'))")
-	checkError(err, "Error creating index on search.resources data key name.")
-
-	_, err = dao.pool.Exec(ctx,
-		"CREATE INDEX IF NOT EXISTS data_cluster_idx ON search.resources USING btree (cluster)")
-	checkError(err, "Error creating index on search.resources cluster.")
-
-	_, err = dao.pool.Exec(ctx,
-		"CREATE INDEX IF NOT EXISTS data_composite_idx ON search.resources USING GIN "+
-			"((data -> '_hubClusterResource'::text), (data -> 'namespace'::text), "+
-			"(data -> 'apigroup'::text), (data -> 'kind_plural'::text))")
-	checkError(err, "Error creating index on search.resources data composite.")
-
-	_, err = dao.pool.Exec(ctx,
-		"CREATE INDEX IF NOT EXISTS data_hubCluster_idx ON search.resources USING GIN "+
-			"((data ->  '_hubClusterResource')) WHERE data ? '_hubClusterResource'")
-	checkError(err, "Error creating index on search.resources data key _hubClusterResource.")
-
-	_, err = dao.pool.Exec(ctx,
-		"CREATE INDEX IF NOT EXISTS edges_sourceid_idx ON search.edges USING btree (sourceid)")
-	checkError(err, "Error creating index on search.edges key sourceid.")
-
-	_, err = dao.pool.Exec(ctx,
-		"CREATE INDEX IF NOT EXISTS edges_destid_idx ON search.edges USING btree (destid)")
-	checkError(err, "Error creating index on search.edges key destid.")
-
-	_, err = dao.pool.Exec(ctx,
-		"CREATE INDEX IF NOT EXISTS edges_cluster_idx ON search.edges USING btree (cluster)")
-	checkError(err, "Error creating index on search.edges key cluster.")
+	// Must follow the schema: the triggers are defined on search.resources.
+	_, err = dao.pool.Exec(ctx, postgres.FunctionsAndTriggersSQL)
+	checkError(err, "Error creating the Search functions and triggers.")
 
 	//GRANT USAGE ON SCHEMA search TO search_api_ro, search_mcp_ro;
 	_, err = dao.pool.Exec(ctx,
