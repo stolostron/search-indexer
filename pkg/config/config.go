@@ -5,7 +5,6 @@ package config
 import (
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
 	"strconv"
 
@@ -89,9 +88,6 @@ func new() *Config {
 		ValidationRequestLimit: getEnvAsInt("VALIDATION_REQUEST_LIMIT", 15),
 		Version:                COMPONENT_VERSION,
 	}
-
-	// URLEncode the db password.
-	conf.DBPass = url.QueryEscape(conf.DBPass)
 
 	// Initialize Kube Client
 	conf.KubeClient = getKubeClient()

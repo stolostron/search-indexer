@@ -117,28 +117,40 @@ func quoteDSNValue(value string) string {
 	return "'" + dsnValueEscaper.Replace(value) + "'"
 }
 
+// buildDBConnString builds a credential-free DSN for the connection pool.
 func buildDBConnString(cfg *config.Config) string {
 	return fmt.Sprint(
-		"host=", cfg.DBHost,
+		"host=", quoteDSNValue(cfg.DBHost),
 		" port=", cfg.DBPort,
-		" user=", cfg.DBUser,
-		" password=", cfg.DBPass,
-		" dbname=", cfg.DBName,
 		" application_name=search-indexer",
 		tlsConnParams(cfg),
 	)
 }
 
+// applyDBCredentials sets connection fields directly to preserve
+// whitespace and special characters in credentials.
+func applyDBCredentials(connConfig *pgx.ConnConfig, cfg *config.Config) {
+	connConfig.User = cfg.DBUser
+	connConfig.Password = cfg.DBPass
+	connConfig.Database = cfg.DBName
+}
+
+// newPoolConfig builds the configuration for the connection pool.
+func newPoolConfig(cfg *config.Config) (*pgxpool.Config, error) {
+	poolConfig, err := pgxpool.ParseConfig(buildDBConnString(cfg))
+	if err != nil {
+		return nil, err
+	}
+	applyDBCredentials(poolConfig.ConnConfig, cfg)
+	return poolConfig, nil
+}
+
 func initializePool() pgxpoolmock.PgxPool {
 	cfg := config.Cfg
 
-	dbConnString := buildDBConnString(cfg)
+	klog.Infof("Connecting to PostgreSQL using: %s", buildDBConnString(cfg))
 
-	// Remove password from connection log.
-	redactedDbConn := strings.ReplaceAll(dbConnString, cfg.DBPass, "[REDACTED]")
-	klog.Infof("Connecting to PostgreSQL using: %s", redactedDbConn)
-
-	config, configErr := pgxpool.ParseConfig(dbConnString)
+	config, configErr := newPoolConfig(cfg)
 	if configErr != nil {
 		klog.Fatal("Error parsing database connection configuration. ", configErr)
 	}

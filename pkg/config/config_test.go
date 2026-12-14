@@ -132,6 +132,14 @@ func Test_DBSSLRootCert(t *testing.T) {
 	})
 }
 
+func Test_DBPass(t *testing.T) {
+	password := "my password@123+%"
+	t.Setenv("DB_PASS", password)
+	if got := new().DBPass; got != password {
+		t.Error("Expected DBPass to preserve the original password")
+	}
+}
+
 // Should print environment and redact the database password.
 func Test_PrintConfig(t *testing.T) {
 	// Redirect the logger output.

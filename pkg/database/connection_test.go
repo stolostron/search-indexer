@@ -360,3 +360,54 @@ func Test_dbConnStringTLS(t *testing.T) {
 		assert.Error(t, err, "an invalid CA must not fall back to the system trust store")
 	})
 }
+
+func Test_buildDBConnString_omitsCredentials(t *testing.T) {
+	cfg := &config.Config{
+		DBHost: "pg.example.com", DBPort: 5432,
+		DBName: "search", DBUser: "searchuser", DBPass: "s3cret pass",
+	}
+
+	dsn := buildDBConnString(cfg)
+	assert.NotContains(t, dsn, cfg.DBPass, "the password must not appear in the DSN")
+	assert.NotContains(t, dsn, "password=")
+	assert.NotContains(t, dsn, "user=")
+	assert.NotContains(t, dsn, "dbname=")
+	assert.Contains(t, dsn, "application_name=search-indexer")
+}
+
+func Test_dbCredentials_preservedVerbatim(t *testing.T) {
+	passwords := map[string]string{
+		"embedded space":  "s3cret pass",
+		"leading space":   " s3cret",
+		"trailing space":  "s3cret ",
+		"only whitespace": "   ",
+		"tab and newline": "s3\tcret\npass",
+		"single quote":    `s3'cret`,
+		"backslash":       `s3\cret`,
+		"equals sign":     "s3=cret",
+		"url unsafe":      "p@ss/w%rd?#&+",
+	}
+
+	for name, password := range passwords {
+		t.Run(name, func(t *testing.T) {
+			cfg := &config.Config{
+				DBHost: "pg.example.com", DBPort: 5432,
+				DBName: "search db", DBUser: "search user", DBPass: password,
+			}
+
+			poolConfig, err := newPoolConfig(cfg)
+			require.NoError(t, err)
+
+			connConfig := poolConfig.ConnConfig
+			assert.Equal(t, cfg.DBPass, connConfig.Password, "the password must be unchanged")
+			assert.Equal(t, cfg.DBUser, connConfig.User)
+			assert.Equal(t, cfg.DBName, connConfig.Database)
+
+			// Credentials must not disturb the rest of the connection.
+			assert.Equal(t, cfg.DBHost, connConfig.Host)
+			assert.Equal(t, uint16(cfg.DBPort), connConfig.Port)
+			assert.Equal(t, "search-indexer", connConfig.RuntimeParams["application_name"])
+			require.NotNil(t, connConfig.TLSConfig)
+		})
+	}
+}
