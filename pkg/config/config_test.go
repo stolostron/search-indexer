@@ -5,6 +5,7 @@ package config
 import (
 	"bytes"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -198,4 +199,70 @@ func Test_Validate(t *testing.T) {
 	if result.Error() != "required environment DB_NAME is not set" {
 		t.Errorf("Expected %s Got: %s", "required environment DB_NAME is not set", result)
 	}
+}
+
+// Verify that invalid EXTERNAL_DB_ENABLED values are rejected.
+func Test_Validate_ExternalDBEnabled(t *testing.T) {
+	t.Setenv("DB_NAME", "test")
+	t.Setenv("DB_USER", "test")
+	t.Setenv("DB_PASS", "test")
+	t.Setenv("EXTERNAL_DB_ENABLED", "false")
+
+	t.Run("unset defaults to false", func(t *testing.T) {
+		t.Setenv("EXTERNAL_DB_ENABLED", "")
+		_ = os.Unsetenv("EXTERNAL_DB_ENABLED")
+
+		conf := new()
+		if conf.ExternalDBEnabled {
+			t.Error("Expected ExternalDBEnabled to default to false")
+		}
+		if err := conf.Validate(); err != nil {
+			t.Errorf("Expected an unset value to be valid. Got: %v", err)
+		}
+	})
+
+	for _, valid := range []string{"true", "false", "1", "0"} {
+		t.Run("accepts "+valid, func(t *testing.T) {
+			t.Setenv("EXTERNAL_DB_ENABLED", valid)
+
+			conf := new()
+			if err := conf.Validate(); err != nil {
+				t.Fatalf("Expected %q to be valid. Got: %v", valid, err)
+			}
+
+			want := valid == "true" || valid == "1"
+			if conf.ExternalDBEnabled != want {
+				t.Errorf("Expected ExternalDBEnabled=%v for %q", want, valid)
+			}
+		})
+	}
+
+	// An empty value is explicitly set, so it is malformed rather than unset.
+	for _, invalid := range []string{"", " ", "yes", "enabled"} {
+		t.Run("rejects "+invalid, func(t *testing.T) {
+			t.Setenv("EXTERNAL_DB_ENABLED", invalid)
+
+			err := new().Validate()
+			if err == nil {
+				t.Fatalf("Expected %q to be rejected, got no error", invalid)
+			}
+			want := "invalid EXTERNAL_DB_ENABLED=" + strconv.Quote(invalid)
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("Expected error to contain %q. Got: %v", want, err)
+			}
+		})
+	}
+
+	// Other boolean settings keep their lenient behavior.
+	t.Run("other booleans are unchanged", func(t *testing.T) {
+		t.Setenv("ENABLE_DETAILED_METRICS", "not-a-bool")
+
+		conf := new()
+		if conf.DetailedMetrics {
+			t.Error("Expected ENABLE_DETAILED_METRICS to fall back to its default")
+		}
+		if err := conf.Validate(); err != nil {
+			t.Errorf("Expected unrelated booleans to stay lenient. Got: %v", err)
+		}
+	})
 }

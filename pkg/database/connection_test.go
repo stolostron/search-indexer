@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -264,9 +265,10 @@ func Test_dbConnStringTLS(t *testing.T) {
 		cfg.ExternalDBEnabled = true
 
 		dsn := buildDBConnString(cfg)
-		// pgx v4 has no "system" keyword; it would be read as a file name.
-		// Omitting sslrootcert is what selects the system trust store.
-		assert.NotContains(t, dsn, "sslrootcert")
+		// pgx v4 has no "system" keyword; a name would be read as a file path.
+		// An explicit empty value is what selects the system trust store, and
+		// it also overrides any ambient sslrootcert setting.
+		assert.Contains(t, dsn, "sslrootcert=''")
 
 		parsed, err := pgxpool.ParseConfig(dsn)
 		require.NoError(t, err)
@@ -410,4 +412,119 @@ func Test_dbCredentials_preservedVerbatim(t *testing.T) {
 			require.NotNil(t, connConfig.TLSConfig)
 		})
 	}
+}
+
+// External connections must reject Unix sockets and insecure fallback targets.
+func Test_externalTLS_failsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		host    string
+		wantErr string
+	}{
+		{"unix socket host", "/var/run/postgresql", "Unix socket"},
+		{"unix socket fallback", "pg.example.com,/var/run/postgresql", "fallback host 1"},
+		{"empty host", "", "empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				DBHost: tc.host, DBPort: 5432, DBName: "search", DBUser: "u", DBPass: "p",
+				ExternalDBEnabled: true,
+			}
+
+			_, err := newPoolConfig(cfg)
+			require.Error(t, err, "the pool must not connect without verified TLS")
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+// Every TCP host in a multi-host DB_HOST keeps hostname verification, so a
+// valid list must still be accepted.
+func Test_externalTLS_allowsMultipleTCPHosts(t *testing.T) {
+	cfg := &config.Config{
+		DBHost: "a.example.com,b.example.com", DBPort: 5432,
+		DBName: "search", DBUser: "u", DBPass: "p", ExternalDBEnabled: true,
+	}
+
+	poolConfig, err := newPoolConfig(cfg)
+	require.NoError(t, err)
+	require.Len(t, poolConfig.ConnConfig.Fallbacks, 1)
+	assert.Equal(t, "a.example.com", poolConfig.ConnConfig.TLSConfig.ServerName)
+	assert.Equal(t, "b.example.com", poolConfig.ConnConfig.Fallbacks[0].TLSConfig.ServerName)
+	assert.Equal(t, "search-indexer", poolConfig.ConnConfig.RuntimeParams["application_name"])
+}
+
+// The validator must reject a weakened configuration even if pgconn produced
+// it, which the DSN alone cannot express.
+func Test_validateTLSTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		tlsConfig *tls.Config
+		wantErr   string
+	}{
+		{"nil TLS configuration", nil, "no TLS configuration"},
+		{"skipped verification", // #nosec G402
+			&tls.Config{InsecureSkipVerify: true, ServerName: "pg.example.com"},
+			"skip server certificate verification"},
+		{"missing server name",
+			&tls.Config{MinVersion: tls.VersionTLS12}, "unexpected TLS server name"},
+		{"mismatched server name",
+			&tls.Config{ServerName: "attacker.example.com", MinVersion: tls.VersionTLS12},
+			"unexpected TLS server name"},
+		{"verifying configuration is accepted",
+			&tls.Config{ServerName: "pg.example.com", MinVersion: tls.VersionTLS12}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateTLSTarget("pg.example.com", 5432, tc.tlsConfig)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+// Ambient PGSSLROOTCERT must not override external database trust settings.
+func Test_externalTLS_ignoresAmbientRootCert(t *testing.T) {
+	t.Setenv("PGSSLROOTCERT", filepath.Join(t.TempDir(), "missing.crt"))
+
+	cfg := &config.Config{
+		DBHost: "pg.example.com", DBPort: 5432, DBName: "search", DBUser: "u", DBPass: "p",
+		ExternalDBEnabled: true,
+	}
+
+	poolConfig, err := newPoolConfig(cfg)
+	require.NoError(t, err)
+	assert.Nil(t, poolConfig.ConnConfig.TLSConfig.RootCAs,
+		"PGSSLROOTCERT must not replace the system trust store")
+
+	// A configured CA is still honored.
+	cfg.DBSSLRootCert = writeTestCA(t, "configured.crt")
+	poolConfig, err = newPoolConfig(cfg)
+	require.NoError(t, err)
+	assert.NotNil(t, poolConfig.ConnConfig.TLSConfig.RootCAs,
+		"DB_SSLROOTCERT must still be trusted")
+}
+
+// Internal connections keep their existing behavior: no sslrootcert is sent,
+// verification stays off, and a Unix socket host is still allowed because the
+// external TLS requirement does not apply.
+func Test_internalTLS_unchanged(t *testing.T) {
+	cfg := &config.Config{
+		DBHost: "pg.example.com", DBPort: 5432, DBName: "search", DBUser: "u", DBPass: "p",
+	}
+
+	assert.Equal(t, " sslmode=require", tlsConnParams(cfg))
+
+	poolConfig, err := newPoolConfig(cfg)
+	require.NoError(t, err)
+	require.NotNil(t, poolConfig.ConnConfig.TLSConfig)
+	assert.True(t, poolConfig.ConnConfig.TLSConfig.InsecureSkipVerify)
+	assert.Equal(t, "search-indexer", poolConfig.ConnConfig.RuntimeParams["application_name"])
+
+	cfg.DBHost = "/var/run/postgresql"
+	_, err = newPoolConfig(cfg)
+	assert.NoError(t, err, "internal connections may still use a Unix socket")
 }
