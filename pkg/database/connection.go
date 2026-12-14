@@ -94,18 +94,45 @@ func beforeAcquire(ctx context.Context, c *pgx.Conn) bool {
 	return true
 }
 
-func initializePool() pgxpoolmock.PgxPool {
-	cfg := config.Cfg
+// tlsConnParams preserves internal TLS behavior and enforces
+// certificate verification for external PostgreSQL connections.
+// pgx v4 uses the system trust store when sslrootcert is omitted.
+func tlsConnParams(cfg *config.Config) string {
+	if !cfg.ExternalDBEnabled {
+		return " sslmode=require"
+	}
 
-	dbConnString := fmt.Sprint(
+	params := " sslmode=verify-full"
+	if cfg.DBSSLRootCert != "" {
+		params += " sslrootcert=" + quoteDSNValue(cfg.DBSSLRootCert)
+	}
+	return params
+}
+
+var dsnValueEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+// quoteDSNValue escapes and quotes a DSN value to prevent
+// special characters from being interpreted as connection parameters.
+func quoteDSNValue(value string) string {
+	return "'" + dsnValueEscaper.Replace(value) + "'"
+}
+
+func buildDBConnString(cfg *config.Config) string {
+	return fmt.Sprint(
 		"host=", cfg.DBHost,
 		" port=", cfg.DBPort,
 		" user=", cfg.DBUser,
 		" password=", cfg.DBPass,
 		" dbname=", cfg.DBName,
 		" application_name=search-indexer",
-		" sslmode=require", // https://www.postgresql.org/docs/current/libpq-connect.html
+		tlsConnParams(cfg),
 	)
+}
+
+func initializePool() pgxpoolmock.PgxPool {
+	cfg := config.Cfg
+
+	dbConnString := buildDBConnString(cfg)
 
 	// Remove password from connection log.
 	redactedDbConn := strings.ReplaceAll(dbConnString, cfg.DBPass, "[REDACTED]")

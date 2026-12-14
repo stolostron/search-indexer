@@ -4,15 +4,28 @@ package database
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/jackc/pgconn"
 	"github.com/jackc/pgconn/stmtcache"
+	pgxpool "github.com/jackc/pgx/v4/pgxpool"
 	"github.com/pashagolub/pgxmock"
+	"github.com/stolostron/search-indexer/pkg/config"
 	"github.com/stolostron/search-v2-operator/controllers/postgres"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeStmtCache struct {
@@ -182,3 +195,168 @@ func Test_beforeAcquire(t *testing.T) {
 	assert.True(t, result)
 }
 */
+
+// writeTestCA writes a self-signed CA certificate under the given file name
+// and returns its path.
+func writeTestCA(t *testing.T, name string) string {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "search-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("creating certificate: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+		t.Fatalf("writing certificate: %v", err)
+	}
+	return path
+}
+
+// The parsed driver configuration is what actually decides whether the server
+// certificate is verified, so assert on that rather than on the string.
+func Test_dbConnStringTLS(t *testing.T) {
+	baseCfg := func() *config.Config {
+		return &config.Config{DBHost: "pg.example.com", DBPort: 5432, DBName: "search", DBUser: "u", DBPass: "p"}
+	}
+
+	t.Run("internal database is unchanged", func(t *testing.T) {
+		cfg := baseCfg()
+		parsed, err := pgxpool.ParseConfig(buildDBConnString(cfg))
+		require.NoError(t, err)
+		require.NotNil(t, parsed.ConnConfig.TLSConfig)
+		assert.Contains(t, buildDBConnString(cfg), " sslmode=require")
+		// sslmode=require encrypts without verifying. Preserved deliberately:
+		// the internal certificate is issued by the OpenShift service CA.
+		assert.True(t, parsed.ConnConfig.TLSConfig.InsecureSkipVerify)
+	})
+
+	t.Run("internal database ignores a stray root certificate", func(t *testing.T) {
+		cfg := baseCfg()
+		cfg.DBSSLRootCert = "/sslcert-ca/ca.crt"
+
+		dsn := buildDBConnString(cfg)
+		assert.Contains(t, dsn, " sslmode=require")
+		assert.NotContains(t, dsn, "sslrootcert",
+			"the root certificate applies to external databases only")
+
+		parsed, err := pgxpool.ParseConfig(dsn)
+		require.NoError(t, err)
+		require.NotNil(t, parsed.ConnConfig.TLSConfig)
+		assert.True(t, parsed.ConnConfig.TLSConfig.InsecureSkipVerify)
+	})
+
+	t.Run("external database verifies the server certificate", func(t *testing.T) {
+		cfg := baseCfg()
+		cfg.ExternalDBEnabled = true
+
+		dsn := buildDBConnString(cfg)
+		// pgx v4 has no "system" keyword; it would be read as a file name.
+		// Omitting sslrootcert is what selects the system trust store.
+		assert.NotContains(t, dsn, "sslrootcert")
+
+		parsed, err := pgxpool.ParseConfig(dsn)
+		require.NoError(t, err)
+		require.NotNil(t, parsed.ConnConfig.TLSConfig)
+		assert.False(t, parsed.ConnConfig.TLSConfig.InsecureSkipVerify,
+			"external connections must verify the server certificate")
+		assert.Equal(t, cfg.DBHost, parsed.ConnConfig.TLSConfig.ServerName,
+			"verify-full requires hostname verification")
+		assert.Nil(t, parsed.ConnConfig.TLSConfig.RootCAs,
+			"no CA means the system trust store")
+		assert.Empty(t, parsed.ConnConfig.Fallbacks,
+			"verify-full must leave no plaintext fallback")
+	})
+
+	t.Run("external database trusts a custom CA", func(t *testing.T) {
+		cfg := baseCfg()
+		cfg.ExternalDBEnabled = true
+		cfg.DBSSLRootCert = writeTestCA(t, "ca.crt")
+
+		parsed, err := pgxpool.ParseConfig(buildDBConnString(cfg))
+		require.NoError(t, err)
+		require.NotNil(t, parsed.ConnConfig.TLSConfig)
+		assert.False(t, parsed.ConnConfig.TLSConfig.InsecureSkipVerify)
+		assert.Equal(t, cfg.DBHost, parsed.ConnConfig.TLSConfig.ServerName)
+		assert.NotNil(t, parsed.ConnConfig.TLSConfig.RootCAs, "the custom CA must be trusted")
+		assert.Empty(t, parsed.ConnConfig.Fallbacks)
+	})
+
+	t.Run("external database trusts a CA path containing spaces", func(t *testing.T) {
+		cfg := baseCfg()
+		cfg.ExternalDBEnabled = true
+		cfg.DBSSLRootCert = writeTestCA(t, "search ca.crt")
+
+		dsn := buildDBConnString(cfg)
+		assert.Contains(t, dsn, "sslrootcert='"+cfg.DBSSLRootCert+"'",
+			"a path with spaces must be quoted to survive DSN parsing")
+
+		parsed, err := pgxpool.ParseConfig(dsn)
+		require.NoError(t, err)
+		require.NotNil(t, parsed.ConnConfig.TLSConfig)
+		assert.False(t, parsed.ConnConfig.TLSConfig.InsecureSkipVerify)
+		assert.NotNil(t, parsed.ConnConfig.TLSConfig.RootCAs, "the custom CA must be trusted")
+	})
+
+	// Verify that the CA path cannot override TLS connection parameters.
+	t.Run("an injected parameter cannot weaken TLS", func(t *testing.T) {
+		for _, injected := range []string{
+			"/x sslmode=disable",
+			"/x sslmode=prefer",
+			"/x sslrootcert=/etc/passwd",
+			`/x' sslmode=disable`,
+		} {
+			t.Run(injected, func(t *testing.T) {
+				cfg := baseCfg()
+				cfg.ExternalDBEnabled = true
+				cfg.DBSSLRootCert = injected
+
+				parsed, err := pgxpool.ParseConfig(buildDBConnString(cfg))
+				if err != nil {
+					return // Fails closed: the whole value is treated as one path.
+				}
+				require.NotNil(t, parsed.ConnConfig.TLSConfig,
+					"TLS must never be disabled by a configuration value")
+				assert.False(t, parsed.ConnConfig.TLSConfig.InsecureSkipVerify,
+					"verification must never be skipped")
+				assert.Empty(t, parsed.ConnConfig.Fallbacks,
+					"no plaintext fallback may be introduced")
+			})
+		}
+	})
+
+	t.Run("a missing CA file fails closed", func(t *testing.T) {
+		cfg := baseCfg()
+		cfg.ExternalDBEnabled = true
+		cfg.DBSSLRootCert = filepath.Join(t.TempDir(), "absent.crt")
+
+		_, err := pgxpool.ParseConfig(buildDBConnString(cfg))
+		assert.Error(t, err, "an unreadable CA must not fall back to the system trust store")
+	})
+
+	t.Run("an unparseable CA file fails closed", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "bogus.crt")
+		if err := os.WriteFile(path, []byte("not a certificate"), 0600); err != nil {
+			t.Fatalf("writing file: %v", err)
+		}
+		cfg := baseCfg()
+		cfg.ExternalDBEnabled = true
+		cfg.DBSSLRootCert = path
+
+		_, err := pgxpool.ParseConfig(buildDBConnString(cfg))
+		assert.Error(t, err, "an invalid CA must not fall back to the system trust store")
+	})
+}

@@ -31,10 +31,12 @@ type Config struct {
 	DBName                 string
 	DBPass                 string
 	DBPort                 int
+	DBSSLRootCert          string // Path to the external PostgreSQL CA certificate. Default: system trust store
 	DBUser                 string
 	DetailedMetrics        bool // Enable detailed metrics. Default: false
 	DevelopmentMode        bool
-	HTTPTimeout            int // Timeout for http server connections. Default: 5 min
+	ExternalDBEnabled      bool // Enable external PostgreSQL. Default: false
+	HTTPTimeout            int  // Timeout for http server connections. Default: 5 min
 	KubeClient             *kubernetes.Clientset
 	KubeConfigPath         string
 	LargeRequestLimit      int // Max number of large concurrent requests. Used to help control memory spikes
@@ -66,9 +68,11 @@ func new() *Config {
 		DBName:              getEnv("DB_NAME", ""),
 		DBPass:              getEnv("DB_PASS", ""),
 		DBPort:              getEnvAsInt("DB_PORT", 5432),
+		DBSSLRootCert:       getEnv("DB_SSLROOTCERT", ""),
 		DBUser:              getEnv("DB_USER", ""),
 		DetailedMetrics:     getEnvAsBool("ENABLE_DETAILED_METRICS", false),
-		DevelopmentMode:     DEVELOPMENT_MODE,                       // Don't read ENV. See config_development.go to enable.
+		DevelopmentMode:     DEVELOPMENT_MODE, // Don't read ENV. See config_development.go to enable.
+		ExternalDBEnabled:   getEnvAsBool("EXTERNAL_DB_ENABLED", false),
 		HTTPTimeout:         getEnvAsInt("HTTP_TIMEOUT", 5*60*1000), // 5 min
 		KubeConfigPath:      getKubeConfigPath(),
 		LargeRequestLimit:   getEnvAsInt("LARGE_REQUEST_LIMIT", 5),

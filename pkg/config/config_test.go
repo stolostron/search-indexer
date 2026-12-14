@@ -91,6 +91,47 @@ func Test_getEnvAsBool(t *testing.T) {
 	}
 }
 
+func Test_ExternalDBEnabled(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		t.Setenv("EXTERNAL_DB_ENABLED", "")
+		_ = os.Unsetenv("EXTERNAL_DB_ENABLED")
+		if new().ExternalDBEnabled {
+			t.Error("Expected ExternalDBEnabled to default to false")
+		}
+	})
+
+	t.Run("enabled", func(t *testing.T) {
+		t.Setenv("EXTERNAL_DB_ENABLED", "true")
+		if !new().ExternalDBEnabled {
+			t.Error("Expected ExternalDBEnabled to be true")
+		}
+	})
+
+	t.Run("disabled", func(t *testing.T) {
+		t.Setenv("EXTERNAL_DB_ENABLED", "false")
+		if new().ExternalDBEnabled {
+			t.Error("Expected ExternalDBEnabled to be false")
+		}
+	})
+}
+
+func Test_DBSSLRootCert(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		t.Setenv("DB_SSLROOTCERT", "")
+		_ = os.Unsetenv("DB_SSLROOTCERT")
+		if got := new().DBSSLRootCert; got != "" {
+			t.Errorf("Expected DBSSLRootCert to default to empty. Got: %s", got)
+		}
+	})
+
+	t.Run("set", func(t *testing.T) {
+		t.Setenv("DB_SSLROOTCERT", "/sslcert-ca/ca.crt")
+		if got := new().DBSSLRootCert; got != "/sslcert-ca/ca.crt" {
+			t.Errorf("Expected DBSSLRootCert to be read from the environment. Got: %s", got)
+		}
+	})
+}
+
 // Should print environment and redact the database password.
 func Test_PrintConfig(t *testing.T) {
 	// Redirect the logger output.
