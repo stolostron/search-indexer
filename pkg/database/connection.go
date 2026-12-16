@@ -195,6 +195,8 @@ func buildDBConnString(cfg *config.Config) string {
 		"host=", quoteDSNValue(cfg.DBHost),
 		" port=", cfg.DBPort,
 		" application_name=search-indexer",
+		// The indexer supplies DB_PASS directly, so don't use a password file.
+		" passfile=''",
 		tlsConnParams(cfg),
 	)
 }

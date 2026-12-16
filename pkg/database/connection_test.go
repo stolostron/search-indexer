@@ -426,6 +426,25 @@ func Test_buildDBConnString_omitsCredentials(t *testing.T) {
 	assert.Contains(t, dsn, "application_name=search-indexer")
 }
 
+func Test_poolConfig_ignoresPasswordFile(t *testing.T) {
+	passfile := filepath.Join(t.TempDir(), "pgpass")
+	require.NoError(t, os.WriteFile(passfile, []byte("pg.example.com:5432:*:*:from-passfile\n"), 0600))
+	t.Setenv("PGPASSFILE", passfile)
+	t.Setenv("PGPASSWORD", "")
+	cfg := &config.Config{
+		DBHost: "pg.example.com", DBPort: 5432,
+		DBName: "search", DBUser: "indexer", DBPass: "from-app-config",
+	}
+
+	parsed, err := pgxpool.ParseConfig(buildDBConnString(cfg))
+	require.NoError(t, err)
+	require.Empty(t, parsed.ConnConfig.Password, "parsing must not load the password file")
+
+	poolConfig, err := newPoolConfig(cfg)
+	require.NoError(t, err)
+	assert.Equal(t, cfg.DBPass, poolConfig.ConnConfig.Password)
+}
+
 func Test_dbCredentials_preservedVerbatim(t *testing.T) {
 	passwords := map[string]string{
 		"embedded space":  "s3cret pass",
