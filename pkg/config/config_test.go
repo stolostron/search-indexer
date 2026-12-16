@@ -92,28 +92,23 @@ func Test_getEnvAsBool(t *testing.T) {
 	}
 }
 
-func Test_DBSSLVerifyFull(t *testing.T) {
+func Test_DBSSLMode(t *testing.T) {
 	t.Run("default", func(t *testing.T) {
-		t.Setenv("DB_SSL_VERIFY_FULL", "")
-		_ = os.Unsetenv("DB_SSL_VERIFY_FULL")
-		if new().DBSSLVerifyFull {
-			t.Error("Expected DBSSLVerifyFull to default to false")
+		t.Setenv("DB_SSL_MODE", "")
+		_ = os.Unsetenv("DB_SSL_MODE")
+		if got := new().DBSSLMode; got != SSLModeRequire {
+			t.Errorf("Expected DBSSLMode to default to %q. Got: %s", SSLModeRequire, got)
 		}
 	})
 
-	t.Run("enabled", func(t *testing.T) {
-		t.Setenv("DB_SSL_VERIFY_FULL", "true")
-		if !new().DBSSLVerifyFull {
-			t.Error("Expected DBSSLVerifyFull to be true")
-		}
-	})
-
-	t.Run("disabled", func(t *testing.T) {
-		t.Setenv("DB_SSL_VERIFY_FULL", "false")
-		if new().DBSSLVerifyFull {
-			t.Error("Expected DBSSLVerifyFull to be false")
-		}
-	})
+	for _, mode := range []string{SSLModeRequire, SSLModeVerifyCA, SSLModeVerifyFull} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("DB_SSL_MODE", mode)
+			if got := new().DBSSLMode; got != mode {
+				t.Errorf("Expected DBSSLMode to be %q. Got: %s", mode, got)
+			}
+		})
+	}
 }
 
 func Test_DBSSLRootCert(t *testing.T) {
@@ -201,60 +196,59 @@ func Test_Validate(t *testing.T) {
 	}
 }
 
-// Verify that invalid DB_SSL_VERIFY_FULL values are rejected.
-func Test_Validate_DBSSLVerifyFull(t *testing.T) {
+// Verify that only the supported DB_SSL_MODE values are accepted.
+func Test_Validate_DBSSLMode(t *testing.T) {
 	t.Setenv("DB_NAME", "test")
 	t.Setenv("DB_USER", "test")
 	t.Setenv("DB_PASS", "test")
-	t.Setenv("DB_SSL_VERIFY_FULL", "false")
 
-	t.Run("unset defaults to false", func(t *testing.T) {
-		t.Setenv("DB_SSL_VERIFY_FULL", "")
-		_ = os.Unsetenv("DB_SSL_VERIFY_FULL")
+	t.Run("unset defaults to require", func(t *testing.T) {
+		t.Setenv("DB_SSL_MODE", "")
+		_ = os.Unsetenv("DB_SSL_MODE")
 
 		conf := new()
-		if conf.DBSSLVerifyFull {
-			t.Error("Expected DBSSLVerifyFull to default to false")
+		if conf.DBSSLMode != SSLModeRequire {
+			t.Errorf("Expected DBSSLMode to default to %q. Got: %s", SSLModeRequire, conf.DBSSLMode)
 		}
 		if err := conf.Validate(); err != nil {
 			t.Errorf("Expected an unset value to be valid. Got: %v", err)
 		}
 	})
 
-	for _, valid := range []string{"true", "false", "1", "0"} {
+	for _, valid := range []string{SSLModeRequire, SSLModeVerifyCA, SSLModeVerifyFull} {
 		t.Run("accepts "+valid, func(t *testing.T) {
-			t.Setenv("DB_SSL_VERIFY_FULL", valid)
+			t.Setenv("DB_SSL_MODE", valid)
 
 			conf := new()
 			if err := conf.Validate(); err != nil {
 				t.Fatalf("Expected %q to be valid. Got: %v", valid, err)
 			}
-
-			want := valid == "true" || valid == "1"
-			if conf.DBSSLVerifyFull != want {
-				t.Errorf("Expected DBSSLVerifyFull=%v for %q", want, valid)
+			if conf.DBSSLMode != valid {
+				t.Errorf("Expected DBSSLMode=%q. Got: %s", valid, conf.DBSSLMode)
 			}
 		})
 	}
 
 	// An empty value is explicitly set, so it is malformed rather than unset.
-	for _, invalid := range []string{"", " ", "yes", "enabled"} {
+	// The modes that permit a plaintext connection must never be accepted.
+	for _, invalid := range []string{"", " ", "disable", "allow", "prefer", "Verify-Full", "yes"} {
 		t.Run("rejects "+invalid, func(t *testing.T) {
-			t.Setenv("DB_SSL_VERIFY_FULL", invalid)
+			t.Setenv("DB_SSL_MODE", invalid)
 
 			err := new().Validate()
 			if err == nil {
 				t.Fatalf("Expected %q to be rejected, got no error", invalid)
 			}
-			want := "invalid DB_SSL_VERIFY_FULL=" + strconv.Quote(invalid)
+			want := "invalid DB_SSL_MODE=" + strconv.Quote(invalid)
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("Expected error to contain %q. Got: %v", want, err)
 			}
 		})
 	}
 
-	// Other boolean settings keep their lenient behavior.
+	// Other settings keep their lenient behavior.
 	t.Run("other booleans are unchanged", func(t *testing.T) {
+		t.Setenv("DB_SSL_MODE", SSLModeRequire)
 		t.Setenv("ENABLE_DETAILED_METRICS", "not-a-bool")
 
 		conf := new()

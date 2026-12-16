@@ -18,6 +18,14 @@ const COMPONENT_VERSION = "2.15.0"
 var DEVELOPMENT_MODE = false // Do not change this. See config_development.go to enable.
 var Cfg = new()
 
+// Supported PostgreSQL sslmode values. Modes that allow a plaintext
+// connection (disable, allow, prefer) are intentionally not supported.
+const (
+	SSLModeRequire    = "require"
+	SSLModeVerifyCA   = "verify-ca"
+	SSLModeVerifyFull = "verify-full"
+)
+
 // Struct to hold our configuration
 type Config struct {
 	DBBatchSize            int // Batch size used to write to DB. Default: 2500
@@ -31,8 +39,8 @@ type Config struct {
 	DBName                 string
 	DBPass                 string
 	DBPort                 int
+	DBSSLMode              string // PostgreSQL sslmode: require, verify-ca, or verify-full. Default: require
 	DBSSLRootCert          string // Path to the PostgreSQL CA certificate. Default: system trust store
-	DBSSLVerifyFull        bool   // Require sslmode=verify-full. Default: false
 	DBUser                 string
 	DetailedMetrics        bool // Enable detailed metrics. Default: false
 	DevelopmentMode        bool
@@ -68,8 +76,8 @@ func new() *Config {
 		DBName:              getEnv("DB_NAME", ""),
 		DBPass:              getEnv("DB_PASS", ""),
 		DBPort:              getEnvAsInt("DB_PORT", 5432),
+		DBSSLMode:           getEnv("DB_SSL_MODE", SSLModeRequire),
 		DBSSLRootCert:       getEnv("DB_SSLROOTCERT", ""),
-		DBSSLVerifyFull:     getEnvAsBool("DB_SSL_VERIFY_FULL", false),
 		DBUser:              getEnv("DB_USER", ""),
 		DetailedMetrics:     getEnvAsBool("ENABLE_DETAILED_METRICS", false),
 		DevelopmentMode:     DEVELOPMENT_MODE,                       // Don't read ENV. See config_development.go to enable.
@@ -158,11 +166,12 @@ func (cfg *Config) Validate() error {
 		return errors.New("required environment DB_PASS is not set")
 	}
 
-	// Reject invalid values to prevent silently disabling TLS verification.
-	if raw, ok := os.LookupEnv("DB_SSL_VERIFY_FULL"); ok {
-		if _, err := strconv.ParseBool(raw); err != nil {
-			return fmt.Errorf("invalid DB_SSL_VERIFY_FULL=%q, must be a boolean", raw)
-		}
+	// Reject unsupported values to prevent silently weakening TLS.
+	switch cfg.DBSSLMode {
+	case SSLModeRequire, SSLModeVerifyCA, SSLModeVerifyFull:
+	default:
+		return fmt.Errorf("invalid DB_SSL_MODE=%q, must be one of %q, %q, or %q",
+			cfg.DBSSLMode, SSLModeRequire, SSLModeVerifyCA, SSLModeVerifyFull)
 	}
 	return nil
 }

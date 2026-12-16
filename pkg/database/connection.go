@@ -96,38 +96,64 @@ func beforeAcquire(ctx context.Context, c *pgx.Conn) bool {
 	return true
 }
 
-// verifyFull reports whether the connection must verify the server certificate
-// and hostname. Supplying a CA certificate implies that intent, so it enables
-// verify-full on its own.
-func verifyFull(cfg *config.Config) bool {
-	return cfg.DBSSLVerifyFull || cfg.DBSSLRootCert != ""
+// sslMode returns the configured sslmode. DB_SSL_MODE is validated at startup,
+// so this only normalizes an unset or unrecognized value back to the default.
+// Returning a known constant also keeps unvalidated input out of the DSN.
+func sslMode(cfg *config.Config) string {
+	switch cfg.DBSSLMode {
+	case config.SSLModeVerifyCA, config.SSLModeVerifyFull:
+		return cfg.DBSSLMode
+	default:
+		return config.SSLModeRequire
+	}
 }
 
-// tlsConnParams preserves the default TLS behavior and enforces verify-full
-// when requested. An empty sslrootcert selects system roots.
+// verifiesServer reports whether the selected sslmode authenticates the server
+// and therefore must fail closed rather than connect without verification.
+func verifiesServer(mode string) bool {
+	return mode == config.SSLModeVerifyCA || mode == config.SSLModeVerifyFull
+}
+
+// verificationMode returns the guarantees the connection must actually meet.
+// pgconn natively treats require with a root certificate as verify-ca, so that
+// combination is validated as verify-ca. This only affects validation: the
+// configured sslmode is still what gets sent, and the hostname stays unchecked.
+func verificationMode(cfg *config.Config) string {
+	mode := sslMode(cfg)
+	if mode == config.SSLModeRequire && cfg.DBSSLRootCert != "" {
+		return config.SSLModeVerifyCA
+	}
+	return mode
+}
+
+// tlsConnParams selects the sslmode and trust settings for the connection.
+// The default mode keeps its existing behavior and sends no sslrootcert.
+// Verification modes always send one, because an explicitly empty value
+// selects the system trust store and overrides any ambient PGSSLROOTCERT.
 func tlsConnParams(cfg *config.Config) string {
-	if !verifyFull(cfg) {
-		return " sslmode=require"
+	mode := sslMode(cfg)
+	if mode == config.SSLModeRequire && cfg.DBSSLRootCert == "" {
+		return " sslmode=" + mode
 	}
 
-	return " sslmode=verify-full sslrootcert=" + quoteDSNValue(cfg.DBSSLRootCert)
+	return " sslmode=" + mode + " sslrootcert=" + quoteDSNValue(cfg.DBSSLRootCert)
 }
 
-// validateVerifyFullTLS ensures the primary connection and all fallback
-// targets verify the server certificate and hostname.
-func validateVerifyFullTLS(connConfig *pgx.ConnConfig) error {
-	if err := validateTLSTarget(connConfig.Host, connConfig.Port, connConfig.TLSConfig); err != nil {
+// validateTLS ensures the primary connection and all fallback targets
+// authenticate the server as required by the selected sslmode.
+func validateTLS(mode string, connConfig *pgx.ConnConfig) error {
+	if err := validateTLSTarget(mode, connConfig.Host, connConfig.Port, connConfig.TLSConfig); err != nil {
 		return err
 	}
 	for i, fallback := range connConfig.Fallbacks {
-		if err := validateTLSTarget(fallback.Host, fallback.Port, fallback.TLSConfig); err != nil {
+		if err := validateTLSTarget(mode, fallback.Host, fallback.Port, fallback.TLSConfig); err != nil {
 			return fmt.Errorf("fallback host %d: %w", i+1, err)
 		}
 	}
 	return nil
 }
 
-func validateTLSTarget(host string, port uint16, tlsConfig *tls.Config) error {
+func validateTLSTarget(mode, host string, port uint16, tlsConfig *tls.Config) error {
 	if host == "" {
 		return errors.New("database host is empty")
 	}
@@ -137,6 +163,14 @@ func validateTLSTarget(host string, port uint16, tlsConfig *tls.Config) error {
 	}
 	if tlsConfig == nil {
 		return fmt.Errorf("host %q has no TLS configuration", host)
+	}
+	// pgconn implements verify-ca with InsecureSkipVerify plus a callback that
+	// verifies the chain, and deliberately does not check the hostname.
+	if mode == config.SSLModeVerifyCA {
+		if tlsConfig.VerifyPeerCertificate == nil {
+			return fmt.Errorf("host %q has no certificate chain verification", host)
+		}
+		return nil
 	}
 	if tlsConfig.InsecureSkipVerify {
 		return fmt.Errorf("host %q would skip server certificate verification", host)
@@ -179,8 +213,8 @@ func newPoolConfig(cfg *config.Config) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if verifyFull(cfg) {
-		if err := validateVerifyFullTLS(poolConfig.ConnConfig); err != nil {
+	if mode := verificationMode(cfg); verifiesServer(mode) {
+		if err := validateTLS(mode, poolConfig.ConnConfig); err != nil {
 			return nil, err
 		}
 	}
