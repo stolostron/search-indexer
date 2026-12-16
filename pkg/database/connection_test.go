@@ -426,6 +426,19 @@ func Test_buildDBConnString_omitsCredentials(t *testing.T) {
 	assert.Contains(t, dsn, "application_name=search-indexer")
 }
 
+func Test_poolConfig_trimsDBHost(t *testing.T) {
+	cfg := &config.Config{
+		DBHost: " pg.example.com \r\n", DBPort: 5432,
+		DBName: "search", DBUser: "indexer", DBPass: "test-password",
+		DBSSLMode: config.SSLModeVerifyFull,
+	}
+
+	poolConfig, err := newPoolConfig(cfg)
+	require.NoError(t, err)
+	assert.Equal(t, "pg.example.com", poolConfig.ConnConfig.Host)
+	assert.Equal(t, "pg.example.com", poolConfig.ConnConfig.TLSConfig.ServerName)
+}
+
 func Test_poolConfig_ignoresPasswordFile(t *testing.T) {
 	passfile := filepath.Join(t.TempDir(), "pgpass")
 	require.NoError(t, os.WriteFile(passfile, []byte("pg.example.com:5432:*:*:from-passfile\n"), 0600))

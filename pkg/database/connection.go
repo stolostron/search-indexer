@@ -192,7 +192,7 @@ func quoteDSNValue(value string) string {
 // buildDBConnString builds a credential-free DSN for the connection pool.
 func buildDBConnString(cfg *config.Config) string {
 	return fmt.Sprint(
-		"host=", quoteDSNValue(cfg.DBHost),
+		"host=", quoteDSNValue(strings.TrimSpace(cfg.DBHost)),
 		" port=", cfg.DBPort,
 		" application_name=search-indexer",
 		// The indexer supplies DB_PASS directly, so don't use a password file.
