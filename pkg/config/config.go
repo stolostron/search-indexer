@@ -31,12 +31,12 @@ type Config struct {
 	DBName                 string
 	DBPass                 string
 	DBPort                 int
-	DBSSLRootCert          string // Path to the external PostgreSQL CA certificate. Default: system trust store
+	DBSSLRootCert          string // Path to the PostgreSQL CA certificate. Default: system trust store
+	DBSSLVerifyFull        bool   // Require sslmode=verify-full. Default: false
 	DBUser                 string
 	DetailedMetrics        bool // Enable detailed metrics. Default: false
 	DevelopmentMode        bool
-	ExternalDBEnabled      bool // Enable external PostgreSQL. Default: false
-	HTTPTimeout            int  // Timeout for http server connections. Default: 5 min
+	HTTPTimeout            int // Timeout for http server connections. Default: 5 min
 	KubeClient             *kubernetes.Clientset
 	KubeConfigPath         string
 	LargeRequestLimit      int // Max number of large concurrent requests. Used to help control memory spikes
@@ -69,10 +69,10 @@ func new() *Config {
 		DBPass:              getEnv("DB_PASS", ""),
 		DBPort:              getEnvAsInt("DB_PORT", 5432),
 		DBSSLRootCert:       getEnv("DB_SSLROOTCERT", ""),
+		DBSSLVerifyFull:     getEnvAsBool("DB_SSL_VERIFY_FULL", false),
 		DBUser:              getEnv("DB_USER", ""),
 		DetailedMetrics:     getEnvAsBool("ENABLE_DETAILED_METRICS", false),
-		DevelopmentMode:     DEVELOPMENT_MODE, // Don't read ENV. See config_development.go to enable.
-		ExternalDBEnabled:   getEnvAsBool("EXTERNAL_DB_ENABLED", false),
+		DevelopmentMode:     DEVELOPMENT_MODE,                       // Don't read ENV. See config_development.go to enable.
 		HTTPTimeout:         getEnvAsInt("HTTP_TIMEOUT", 5*60*1000), // 5 min
 		KubeConfigPath:      getKubeConfigPath(),
 		LargeRequestLimit:   getEnvAsInt("LARGE_REQUEST_LIMIT", 5),
@@ -158,10 +158,10 @@ func (cfg *Config) Validate() error {
 		return errors.New("required environment DB_PASS is not set")
 	}
 
-	// Reject invalid values to prevent silently disabling external TLS verification.
-	if raw, ok := os.LookupEnv("EXTERNAL_DB_ENABLED"); ok {
+	// Reject invalid values to prevent silently disabling TLS verification.
+	if raw, ok := os.LookupEnv("DB_SSL_VERIFY_FULL"); ok {
 		if _, err := strconv.ParseBool(raw); err != nil {
-			return fmt.Errorf("invalid EXTERNAL_DB_ENABLED=%q, must be a boolean", raw)
+			return fmt.Errorf("invalid DB_SSL_VERIFY_FULL=%q, must be a boolean", raw)
 		}
 	}
 	return nil

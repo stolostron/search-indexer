@@ -96,19 +96,26 @@ func beforeAcquire(ctx context.Context, c *pgx.Conn) bool {
 	return true
 }
 
-// tlsConnParams preserves internal TLS behavior and enforces verify-full
-// for external connections. An empty sslrootcert selects system roots.
+// verifyFull reports whether the connection must verify the server certificate
+// and hostname. Supplying a CA certificate implies that intent, so it enables
+// verify-full on its own.
+func verifyFull(cfg *config.Config) bool {
+	return cfg.DBSSLVerifyFull || cfg.DBSSLRootCert != ""
+}
+
+// tlsConnParams preserves the default TLS behavior and enforces verify-full
+// when requested. An empty sslrootcert selects system roots.
 func tlsConnParams(cfg *config.Config) string {
-	if !cfg.ExternalDBEnabled {
+	if !verifyFull(cfg) {
 		return " sslmode=require"
 	}
 
 	return " sslmode=verify-full sslrootcert=" + quoteDSNValue(cfg.DBSSLRootCert)
 }
 
-// validateExternalTLS ensures the primary connection and all fallback
+// validateVerifyFullTLS ensures the primary connection and all fallback
 // targets verify the server certificate and hostname.
-func validateExternalTLS(connConfig *pgx.ConnConfig) error {
+func validateVerifyFullTLS(connConfig *pgx.ConnConfig) error {
 	if err := validateTLSTarget(connConfig.Host, connConfig.Port, connConfig.TLSConfig); err != nil {
 		return err
 	}
@@ -172,8 +179,8 @@ func newPoolConfig(cfg *config.Config) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.ExternalDBEnabled {
-		if err := validateExternalTLS(poolConfig.ConnConfig); err != nil {
+	if verifyFull(cfg) {
+		if err := validateVerifyFullTLS(poolConfig.ConnConfig); err != nil {
 			return nil, err
 		}
 	}
