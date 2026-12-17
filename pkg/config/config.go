@@ -5,7 +5,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
-	"net/url"
+	"fmt"
 	"os"
 	"strconv"
 
@@ -17,6 +17,14 @@ const COMPONENT_VERSION = "2.15.0"
 
 var DEVELOPMENT_MODE = false // Do not change this. See config_development.go to enable.
 var Cfg = new()
+
+// Supported PostgreSQL sslmode values. Modes that allow a plaintext
+// connection (disable, allow, prefer) are intentionally not supported.
+const (
+	SSLModeRequire    = "require"
+	SSLModeVerifyCA   = "verify-ca"
+	SSLModeVerifyFull = "verify-full"
+)
 
 // Struct to hold our configuration
 type Config struct {
@@ -31,6 +39,8 @@ type Config struct {
 	DBName                 string
 	DBPass                 string
 	DBPort                 int
+	DBSSLMode              string // PostgreSQL sslmode: require, verify-ca, or verify-full. Default: require
+	DBSSLRootCert          string // Path to the PostgreSQL CA certificate. Default: system trust store
 	DBUser                 string
 	DetailedMetrics        bool // Enable detailed metrics. Default: false
 	DevelopmentMode        bool
@@ -66,6 +76,8 @@ func new() *Config {
 		DBName:              getEnv("DB_NAME", ""),
 		DBPass:              getEnv("DB_PASS", ""),
 		DBPort:              getEnvAsInt("DB_PORT", 5432),
+		DBSSLMode:           getEnv("DB_SSL_MODE", SSLModeRequire),
+		DBSSLRootCert:       getEnv("DB_SSLROOTCERT", ""),
 		DBUser:              getEnv("DB_USER", ""),
 		DetailedMetrics:     getEnvAsBool("ENABLE_DETAILED_METRICS", false),
 		DevelopmentMode:     DEVELOPMENT_MODE,                       // Don't read ENV. See config_development.go to enable.
@@ -85,9 +97,6 @@ func new() *Config {
 		ValidationRequestLimit: getEnvAsInt("VALIDATION_REQUEST_LIMIT", 15),
 		Version:                COMPONENT_VERSION,
 	}
-
-	// URLEncode the db password.
-	conf.DBPass = url.QueryEscape(conf.DBPass)
 
 	// Initialize Kube Client
 	conf.KubeClient = getKubeClient()
@@ -155,6 +164,14 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.DBPass == "" {
 		return errors.New("required environment DB_PASS is not set")
+	}
+
+	// Reject unsupported values to prevent silently weakening TLS.
+	switch cfg.DBSSLMode {
+	case SSLModeRequire, SSLModeVerifyCA, SSLModeVerifyFull:
+	default:
+		return fmt.Errorf("invalid DB_SSL_MODE=%q, must be one of %q, %q, or %q",
+			cfg.DBSSLMode, SSLModeRequire, SSLModeVerifyCA, SSLModeVerifyFull)
 	}
 	return nil
 }

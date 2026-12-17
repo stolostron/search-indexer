@@ -4,6 +4,8 @@ package database
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -94,24 +96,140 @@ func beforeAcquire(ctx context.Context, c *pgx.Conn) bool {
 	return true
 }
 
+// sslMode returns the configured sslmode. DB_SSL_MODE is validated at startup,
+// so this only normalizes an unset or unrecognized value back to the default.
+// Returning a known constant also keeps unvalidated input out of the DSN.
+func sslMode(cfg *config.Config) string {
+	switch cfg.DBSSLMode {
+	case config.SSLModeVerifyCA, config.SSLModeVerifyFull:
+		return cfg.DBSSLMode
+	default:
+		return config.SSLModeRequire
+	}
+}
+
+// verifiesServer reports whether the selected sslmode authenticates the server
+// and therefore must fail closed rather than connect without verification.
+func verifiesServer(mode string) bool {
+	return mode == config.SSLModeVerifyCA || mode == config.SSLModeVerifyFull
+}
+
+// verificationMode returns the guarantees the connection must actually meet.
+// pgconn natively treats require with a root certificate as verify-ca, so that
+// combination is validated as verify-ca. This only affects validation: the
+// configured sslmode is still what gets sent, and the hostname stays unchecked.
+func verificationMode(cfg *config.Config) string {
+	mode := sslMode(cfg)
+	if mode == config.SSLModeRequire && cfg.DBSSLRootCert != "" {
+		return config.SSLModeVerifyCA
+	}
+	return mode
+}
+
+// tlsConnParams selects the sslmode and trust settings for the connection.
+// The default mode keeps its existing behavior and sends no sslrootcert.
+// Verification modes always send one, because an explicitly empty value
+// selects the system trust store and overrides any ambient PGSSLROOTCERT.
+func tlsConnParams(cfg *config.Config) string {
+	mode := sslMode(cfg)
+	if mode == config.SSLModeRequire && cfg.DBSSLRootCert == "" {
+		return " sslmode=" + mode
+	}
+
+	return " sslmode=" + mode + " sslrootcert=" + quoteDSNValue(cfg.DBSSLRootCert)
+}
+
+// validateTLS ensures the primary connection and all fallback targets
+// authenticate the server as required by the selected sslmode.
+func validateTLS(mode string, connConfig *pgx.ConnConfig) error {
+	if err := validateTLSTarget(mode, connConfig.Host, connConfig.Port, connConfig.TLSConfig); err != nil {
+		return err
+	}
+	for i, fallback := range connConfig.Fallbacks {
+		if err := validateTLSTarget(mode, fallback.Host, fallback.Port, fallback.TLSConfig); err != nil {
+			return fmt.Errorf("fallback host %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+func validateTLSTarget(mode, host string, port uint16, tlsConfig *tls.Config) error {
+	if host == "" {
+		return errors.New("database host is empty")
+	}
+	// Reuse pgconn's own rule so this matches the branch that drops TLS.
+	if network, _ := pgconn.NetworkAddress(host, port); network != "tcp" {
+		return fmt.Errorf("host %q is a Unix socket, which cannot use TLS", host)
+	}
+	if tlsConfig == nil {
+		return fmt.Errorf("host %q has no TLS configuration", host)
+	}
+	// pgconn implements verify-ca with InsecureSkipVerify plus a callback that
+	// verifies the chain, and deliberately does not check the hostname.
+	if mode == config.SSLModeVerifyCA {
+		if tlsConfig.VerifyPeerCertificate == nil {
+			return fmt.Errorf("host %q has no certificate chain verification", host)
+		}
+		return nil
+	}
+	if tlsConfig.InsecureSkipVerify {
+		return fmt.Errorf("host %q would skip server certificate verification", host)
+	}
+	if tlsConfig.ServerName != host {
+		return fmt.Errorf("host %q has an unexpected TLS server name %q", host, tlsConfig.ServerName)
+	}
+	return nil
+}
+
+var dsnValueEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+// quoteDSNValue escapes and quotes a DSN value to prevent
+// special characters from being interpreted as connection parameters.
+func quoteDSNValue(value string) string {
+	return "'" + dsnValueEscaper.Replace(value) + "'"
+}
+
+// buildDBConnString builds a credential-free DSN for the connection pool.
+func buildDBConnString(cfg *config.Config) string {
+	return fmt.Sprint(
+		"host=", quoteDSNValue(strings.TrimSpace(cfg.DBHost)),
+		" port=", cfg.DBPort,
+		" application_name=search-indexer",
+		// The indexer supplies DB_PASS directly, so don't use a password file.
+		" passfile=''",
+		tlsConnParams(cfg),
+	)
+}
+
+// applyDBCredentials sets connection fields directly to preserve
+// whitespace and special characters in credentials.
+func applyDBCredentials(connConfig *pgx.ConnConfig, cfg *config.Config) {
+	connConfig.User = cfg.DBUser
+	connConfig.Password = cfg.DBPass
+	connConfig.Database = cfg.DBName
+}
+
+// newPoolConfig builds the configuration for the connection pool.
+func newPoolConfig(cfg *config.Config) (*pgxpool.Config, error) {
+	poolConfig, err := pgxpool.ParseConfig(buildDBConnString(cfg))
+	if err != nil {
+		return nil, err
+	}
+	if mode := verificationMode(cfg); verifiesServer(mode) {
+		if err := validateTLS(mode, poolConfig.ConnConfig); err != nil {
+			return nil, err
+		}
+	}
+	applyDBCredentials(poolConfig.ConnConfig, cfg)
+	return poolConfig, nil
+}
+
 func initializePool() pgxpoolmock.PgxPool {
 	cfg := config.Cfg
 
-	dbConnString := fmt.Sprint(
-		"host=", cfg.DBHost,
-		" port=", cfg.DBPort,
-		" user=", cfg.DBUser,
-		" password=", cfg.DBPass,
-		" dbname=", cfg.DBName,
-		" application_name=search-indexer",
-		" sslmode=require", // https://www.postgresql.org/docs/current/libpq-connect.html
-	)
+	klog.Infof("Connecting to PostgreSQL using: %s", buildDBConnString(cfg))
 
-	// Remove password from connection log.
-	redactedDbConn := strings.ReplaceAll(dbConnString, cfg.DBPass, "[REDACTED]")
-	klog.Infof("Connecting to PostgreSQL using: %s", redactedDbConn)
-
-	config, configErr := pgxpool.ParseConfig(dbConnString)
+	config, configErr := newPoolConfig(cfg)
 	if configErr != nil {
 		klog.Fatal("Error parsing database connection configuration. ", configErr)
 	}
