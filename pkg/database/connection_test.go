@@ -22,7 +22,7 @@ import (
 	"github.com/jackc/pgconn"
 	"github.com/jackc/pgconn/stmtcache"
 	pgxpool "github.com/jackc/pgx/v4/pgxpool"
-	"github.com/pashagolub/pgxmock"
+	"github.com/pashagolub/pgxmock/v6"
 	"github.com/stolostron/search-indexer/pkg/config"
 	"github.com/stolostron/search-v2-operator/controllers/postgres"
 	"github.com/stretchr/testify/assert"
